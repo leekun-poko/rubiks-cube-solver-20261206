@@ -33,13 +33,9 @@
 // exactly the same bytes. One global node budget counts every node the
 // program spends, the safety net included, and bounds the improving
 // phase: when it runs out, improving stops and the phase A answers
-// stand. As a second guard, improving also stops when a generous
-// wall-clock limit (counted from the start of the run) passes; on any
-// machine fast enough for the node budgets to finish inside the set's
-// 60 second limit that clock never binds, and on a much slower machine
-// it is what keeps the run inside the limit with the phase A answers
-// already written. The budgets were sized on the practice set with a
-// wide margin under the limit.
+// stand. The budgets were sized on the practice set so the whole run
+// finishes well inside the set's 60 second limit, and the safety net
+// answers are on disk within the first seconds regardless.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,18 +52,12 @@ const FIRST_SOLVE_BUDGET = 50_000_000; // per cube, the safety net: generous, st
 const IDENTITY_BUDGET = 30_000_000; // the continuing search on the plain view
 const VIEW_BUDGET = 700_000; // per rotated or inverse view
 const GLOBAL_BUDGET = 680_000_000; // counts every node spent, safety net included; bounds phase B
-// The improving phase's wall-clock guard, in milliseconds from the
-// start of the run. It sits close to the set's 60 second limit and is
-// only a guard: the node budgets finish long before it on the machines
-// this entry is sized for, so it never decides an answer there.
-const IMPROVE_UNTIL_MS = 50_000;
 // A cube never needs an answer shorter than 14 to score full points:
 // the scrambles are 16-18 moves and par is the scramble length minus 2,
 // so par is at least 14, and an answer of at most par already scores
 // the maximum. Digging stops there.
 const ENOUGH = 14;
 
-const startedAt = Date.now();
 let globalNodes = 0;
 
 function runSearch(view: Cube, maxLength: number, limit: number, firstOnly = false): number[] | null {
@@ -85,22 +75,16 @@ function writeAnswer(entry: Entry): void {
   writeFileSync(join(OUTPUT_DIR, entry.id, "solution.txt"), text);
 }
 
-// Phase A for one cube: the plain first solve. Failures are contained
-// here; a cube whose net fails keeps best = null and an empty answer
-// file, and the rest of the set is unaffected.
+// Phase A for one cube: the plain first solve. Throws on failure; the
+// caller contains the failure to this cube.
 function safetyNet(entry: Entry): void {
-  try {
-    const cube = Cube.fromFacelets(entry.facelets);
-    if (cube === null) throw new Error("cube.txt names no cube");
-    entry.cube = cube;
-    if (cube.isSolved()) { entry.best = []; return; }
-    const found = runSearch(cube, 22, FIRST_SOLVE_BUDGET, true);
-    if (!found) throw new Error("no first solution found");
-    entry.best = found;
-  } catch (err) {
-    console.error(`safety net failed for ${entry.id}: ${err instanceof Error ? err.message : err}`);
-    entry.best = null;
-  }
+  const cube = Cube.fromFacelets(entry.facelets);
+  if (cube === null) throw new Error("cube.txt names no cube");
+  entry.cube = cube;
+  if (cube.isSolved()) { entry.best = []; return; }
+  const found = runSearch(cube, 22, FIRST_SOLVE_BUDGET, true);
+  if (!found) throw new Error("no first solution found");
+  entry.best = found;
 }
 
 // Phase B for one cube: shorten the safety-net answer as far as the
@@ -116,7 +100,7 @@ function improve(entry: Entry): void {
       writeAnswer(entry);
     }
   };
-  const budgetLeft = () => globalNodes < GLOBAL_BUDGET && Date.now() - startedAt < IMPROVE_UNTIL_MS;
+  const budgetLeft = () => globalNodes < GLOBAL_BUDGET;
   try {
     // Step 1: the continuing search on the plain view.
     if (budgetLeft()) consider(runSearch(cube, 22, IDENTITY_BUDGET));
@@ -148,14 +132,27 @@ function improve(entry: Entry): void {
 }
 
 initTables();
-const entries: Entry[] = readdirSync(INPUT_DIR).sort().map((id) => ({
-  id,
-  facelets: readFileSync(join(INPUT_DIR, id, "cube.txt"), "utf8").trim(),
-  cube: null,
-  best: null,
-}));
-for (const entry of entries) {
-  safetyNet(entry);
-  writeAnswer(entry);
+// Phase A, one cube at a time: read its input, solve it with the
+// safety net, write its answer. Each step is guarded per cube, so a
+// cube whose input cannot be read, whose facelets name no cube, or
+// whose solve or write fails keeps an empty answer (or none) and
+// never affects the other cubes.
+const entries: Entry[] = [];
+for (const id of readdirSync(INPUT_DIR).sort()) {
+  const entry: Entry = { id, facelets: "", cube: null, best: null };
+  entries.push(entry);
+  try {
+    entry.facelets = readFileSync(join(INPUT_DIR, id, "cube.txt"), "utf8").trim();
+    safetyNet(entry);
+  } catch (err) {
+    console.error(`safety net failed for ${id}: ${err instanceof Error ? err.message : err}`);
+    entry.best = null;
+  }
+  try {
+    writeAnswer(entry);
+  } catch (err) {
+    console.error(`writing the answer failed for ${id}: ${err instanceof Error ? err.message : err}`);
+  }
 }
+// Phase B: improve each cube in turn.
 for (const entry of entries) improve(entry);
