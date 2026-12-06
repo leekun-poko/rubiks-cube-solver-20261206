@@ -9,8 +9,10 @@
 //   the output folder right away. From this moment on, every cube has
 //   an answer on disk, whatever happens later: if anything goes wrong
 //   during the improving phase, or the run is cut short, the answers
-//   that stand are these. Each cube is handled inside its own guard,
-//   so one cube's failure can never take the others down with it.
+//   that stand are these. Reading, solving and writing are guarded
+//   cube by cube, so a cube that fails at any of those steps does not
+//   affect the others; the shared start-up (reading the input folder
+//   and generating the search tables) sits outside those guards.
 //
 //   Phase B - improving. Each cube is revisited and its answer is
 //   shortened as far as the budgets allow:
